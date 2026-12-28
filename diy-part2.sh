@@ -103,6 +103,15 @@ print("Applied: AGH 1.0.2 + enabled switch; Maofan default theme.")
 PY
 
 sed -i 's/^KERNEL_PATCHVER:=.*/KERNEL_PATCHVER:=6.18/' target/linux/sunxi/Makefile
+# Orange Pi Zero 3: apply the upstream sun8i DWMAC reset fix for Linux 6.18.
+PATCH_SOURCE="../main-repo/patches/sunxi/6.18/060-net-stmmac-sun8i-reset-the-MAC-after-PHY-initializat.patch"
+PATCH_TARGET="target/linux/sunxi/patches-6.18"
+if [ ! -s "$PATCH_SOURCE" ]; then
+    echo "ERROR: missing sunxi DWMAC reset patch: $PATCH_SOURCE"
+    exit 1
+fi
+install -D -m 0644 "$PATCH_SOURCE" "$PATCH_TARGET/060-net-stmmac-sun8i-reset-the-MAC-after-PHY-initializat.patch"
+echo "Applied local patch: sunxi DWMAC reset after PHY initialization (6.18)"
 #sed -i 's/KERNEL_PATCHVER:=5.15/KERNEL_PATCHVER:=6.1/g' target/linux/x86/Makefile
 #sed -i "s/.*PKG_VERSION:=.*/PKG_VERSION:=4.3.9_v1.2.14/" package/lean/qBittorrent-static/Makefile
 #sed -i "s/.*PKG_VERSION:=.*/PKG_VERSION:=5.0.0-stable/" package/libs/wolfssl/Makefile
