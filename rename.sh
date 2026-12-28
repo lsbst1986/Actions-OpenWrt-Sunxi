@@ -1,6 +1,6 @@
 #!/bin/bash
 
-TARGET_DIR="bin/targets/x86/64"
+TARGET_DIR="bin/targets/sunxi/cortexa53"
 
 # 1. 兜底检查，确保脚本在 openwrt 根目录下执行
 if [ ! -d "$TARGET_DIR" ]; then
@@ -24,7 +24,7 @@ rm -f ${TARGET_DIR}/*.vmdk
 rename_version=$(date '+%y%m%d%H%M')
 
 # 4. 动态解析内核大版本与补丁号 (增强正则匹配与去空格处理)
-kernel_patchver=$(grep "KERNEL_PATCHVER:=" target/linux/x86/Makefile | cut -d '=' -f2 | tr -d ' ')
+kernel_patchver=$(grep "KERNEL_PATCHVER:=" target/linux/sunxi/Makefile | cut -d '=' -f2 | tr -d ' ')
 kernel_include_file="include/kernel-${kernel_patchver}"
 
 if [ -f "$kernel_include_file" ]; then
@@ -38,28 +38,21 @@ fi
 # 5. 组合【纯净版号】与【文件名 Base】
 # 纯净版号形如：2603081935_6.12.74 (专供前端插件和 GitHub 标题/Tag 使用)
 pure_version="${rename_version}_${kernel_patchver}${ver}"
-base_name="openwrt_x86-64-${pure_version}"
+base_name="openwrt_zero3-${pure_version}"
 
 dest_img_name="${base_name}.img.gz"
 dest_efi_name="${base_name}_efi.img.gz"
 
-# 6. 切换到目标目录执行重命名与 MD5 生成
+# 6. 切换到目标目录，只处理 Orange Pi Zero 3 SD 卡镜像
 cd "$TARGET_DIR" || exit 1
 
-# 处理 Legacy BIOS 传统固件
-if [ -f "openwrt-x86-64-generic-squashfs-combined.img.gz" ]; then
-    mv "openwrt-x86-64-generic-squashfs-combined.img.gz" "$dest_img_name"
-    md5sum "$dest_img_name" > openwrt_dev.md5
+image_file=$(find . -maxdepth 1 -type f -name '*squashfs*sdcard*.img.gz' -print -quit)
+if [ -n "$image_file" ]; then
+    mv "$image_file" "$dest_img_name"
+    md5sum "$dest_img_name" > openwrt_zero3.md5
 else
-    echo "Warning: 传统启动镜像文件不存在，已跳过。"
-fi
-
-# 处理 UEFI 固件
-if [ -f "openwrt-x86-64-generic-squashfs-combined-efi.img.gz" ]; then
-    mv "openwrt-x86-64-generic-squashfs-combined-efi.img.gz" "$dest_efi_name"
-    md5sum "$dest_efi_name" > openwrt_dev_uefi.md5
-else
-    echo "Warning: UEFI 镜像文件不存在，已跳过。"
+    echo "Error: 未找到 Orange Pi Zero 3 SD 卡 SquashFS 镜像。"
+    exit 1
 fi
 
 # 7. 回到根目录，生成供 GitHub Actions Release 提取的标签与文件清单
