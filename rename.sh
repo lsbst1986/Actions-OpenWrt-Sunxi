@@ -38,7 +38,7 @@ fi
 
 # 5. 统一版本号；文件名明确区分根文件系统格式
 pure_version="${rename_version}_${kernel_patchver}${ver}"
-base_name="openwrt_sunxi_orangepi_zero3_${pure_version}"
+base_name="openwrt-sunxi-orangepi-zero3-${rename_version}-${kernel_patchver}${ver}"
 
 # 6. 分别处理 SquashFS 和 EXT4 镜像
 cd "$TARGET_DIR" || exit 1
@@ -50,7 +50,7 @@ found_image=false
 : > openwrt_zero3.md5
 
 if [ -n "$squashfs_file" ]; then
-    squashfs_name="${base_name}_squashfs.img.gz"
+    squashfs_name="${base_name}-squashfs.img.gz"
     mv -f "$squashfs_file" "$squashfs_name"
     md5sum "$squashfs_name" >> openwrt_zero3.md5
     echo "Renamed SquashFS image: $squashfs_name"
@@ -58,7 +58,7 @@ if [ -n "$squashfs_file" ]; then
 fi
 
 if [ -n "$ext4_file" ]; then
-    ext4_name="${base_name}_ext4.img.gz"
+    ext4_name="${base_name}-ext4.img.gz"
     mv -f "$ext4_file" "$ext4_name"
     md5sum "$ext4_name" >> openwrt_zero3.md5
     echo "Renamed EXT4 image: $ext4_name"
