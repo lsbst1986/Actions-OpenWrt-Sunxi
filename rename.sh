@@ -43,8 +43,8 @@ base_name="openwrt-sunxi-orangepi-zero3-${pure_version}"
 # 6. 分别处理 SquashFS 和 EXT4 镜像
 cd "$TARGET_DIR" || exit 1
 
-squashfs_file=$(find . -maxdepth 1 -type f -name '*squashfs*sdcard*.img.gz' -print -quit)
-ext4_file=$(find . -maxdepth 1 -type f -name '*ext4*sdcard*.img.gz' -print -quit)
+squashfs_file=$(find . -maxdepth 1 -type f -name '*orangepi-zero3*squashfs*sdcard*.img.gz' -print -quit)
+ext4_file=$(find . -maxdepth 1 -type f -name '*orangepi-zero3*ext4*sdcard*.img.gz' -print -quit)
 
 found_image=false
 : > openwrt_zero3.md5
