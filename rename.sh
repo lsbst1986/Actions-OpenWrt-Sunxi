@@ -37,8 +37,8 @@ else
 fi
 
 # 5. 统一版本号；文件名明确区分根文件系统格式
-pure_version="${rename_version}_${kernel_patchver}${ver}"
-base_name="openwrt-sunxi-orangepi-zero3-${rename_version}-${kernel_patchver}${ver}"
+pure_version="${rename_version}-${kernel_patchver}${ver}"
+base_name="openwrt-sunxi-orangepi-zero3-${pure_version}"
 
 # 6. 分别处理 SquashFS 和 EXT4 镜像
 cd "$TARGET_DIR" || exit 1
