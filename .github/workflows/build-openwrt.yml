@@ -1,0 +1,448 @@
+#
+# Copyright (c) 2019-2020 P3TERX <https://p3terx.com>
+#
+# This is free software, licensed under the MIT License.
+# See /LICENSE for more information.
+#
+# https://github.com/P3TERX/Actions-OpenWrt
+# Description: Build OpenWrt using GitHub Actions
+#
+
+name: Build OpenWrt
+
+on:
+  repository_dispatch:
+  workflow_dispatch:
+    inputs:
+      ssh:
+        description: 'SSH connection to Actions'
+        required: false
+        default: 'false'
+
+env:
+  REPO_URL: https://github.com/coolsnowwolf/lede
+  REPO_BRANCH: master
+  FEEDS_CONF: feeds.conf.default
+  CONFIG_FILE: .diffconfig
+  DIY_P1_SH: diy-part1.sh
+  DIY_P2_SH: diy-part2.sh
+  UPLOAD_BIN_DIR: false
+  UPLOAD_FIRMWARE: true
+  UPLOAD_COWTRANSFER: false
+  UPLOAD_WETRANSFER: false
+  UPLOAD_RELEASE: true
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: write
+      attestations: write
+
+    steps:
+    - name: Checkout main-repo
+      uses: actions/checkout@v5
+      with:
+        path: main-repo
+
+    - name: Free Disk Space (Ubuntu)
+      uses: jlumbroso/free-disk-space@main
+      with:
+        tool-cache: true
+        android: true
+        dotnet: true
+        haskell: true
+        large-packages: true
+        docker-images: true
+        swap-storage: false
+
+    - name: Check free space
+      run: df -hT
+
+    - name: Initialization environment
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        sudo bash -c 'bash <(curl -s https://build-scripts.immortalwrt.org/init_build_environment.sh)'
+        sudo -E apt-get -qq autoremove --purge
+        sudo -E apt-get -qq clean
+        sudo timedatectl set-timezone "$TZ"
+
+    - name: Clone source code
+      run: |
+        git clone $REPO_URL -b $REPO_BRANCH openwrt
+        mkdir -p openwrt/dl
+
+    - name: Set dl cache key
+      run: echo "DL_CACHE_KEY=openwrt-dl-${{ hashFiles('main-repo/.diffconfig') }}" >> "$GITHUB_ENV"
+
+    - name: Cache dl
+      uses: actions/cache@v5
+      with:
+        path: openwrt/dl
+        key: ${{ env.DL_CACHE_KEY }}
+        restore-keys: |
+          openwrt-dl-
+
+    - name: Cache
+      uses: klever1988/cachewrtbuild@main
+      with:
+        ccache: 'true'
+        clean: 'false'
+        prefix: ${{ github.workspace }}/openwrt
+
+    - name: Install custom packages
+      working-directory: openwrt
+      run: |
+        # OpenClash
+        git clone -b master --depth 1 https://github.com/vernesong/OpenClash.git package/luci-app-openclash
+
+        # 预置 OpenClash Meta (Mihomo) x86-64 内核，使用同一 core 分支提交的校验文件
+        set -euo pipefail
+        CORE_COMMIT=$(git ls-remote https://github.com/vernesong/OpenClash.git refs/heads/core | awk 'NR==1 {print $1}')
+        test -n "$CORE_COMMIT"
+        CORE_BASE="https://raw.githubusercontent.com/vernesong/OpenClash/$CORE_COMMIT/master/meta"
+        CORE_ARCHIVE="$RUNNER_TEMP/clash-linux-amd64.tar.gz"
+        CORE_CHECKSUMS="$RUNNER_TEMP/openclash-core-checksums.txt"
+        curl -fsSL "$CORE_BASE/checksums.txt" -o "$CORE_CHECKSUMS"
+        EXPECTED_SHA=$(awk '$2 == "./clash-linux-amd64.tar.gz" {print $1}' "$CORE_CHECKSUMS")
+        test -n "$EXPECTED_SHA"
+        curl -fL --retry 3 "$CORE_BASE/clash-linux-amd64.tar.gz" -o "$CORE_ARCHIVE"
+        printf '%s  %s\n' "$EXPECTED_SHA" "$CORE_ARCHIVE" | sha256sum -c -
+        CORE_TMP=$(mktemp -d)
+        trap 'rm -rf "$CORE_TMP" "$CORE_ARCHIVE" "$CORE_CHECKSUMS"' EXIT
+        tar -tzf "$CORE_ARCHIVE" > "$CORE_TMP/archive.list"
+        grep -Fxq "clash" "$CORE_TMP/archive.list"
+        tar -xzf "$CORE_ARCHIVE" -C "$CORE_TMP" clash
+        test -s "$CORE_TMP/clash"
+        "$CORE_TMP/clash" -v
+        install -D -m 4755 "$CORE_TMP/clash" package/luci-app-openclash/luci-app-openclash/root/etc/openclash/core/clash_meta
+        echo "Bundled OpenClash Mihomo core from core commit: $CORE_COMMIT"
+
+        # 清理源码中可能存在的旧版 MosDNS / GeoData，避免重复定义
+        find ./ -type f -name Makefile \
+          \( -path '*/mosdns/Makefile' \
+          -o -path '*/luci-app-mosdns/Makefile' \
+          -o -path '*/v2ray-geodata/Makefile' \) \
+          -print | while IFS= read -r f; do
+              rm -rf "${f%/Makefile}"
+            done
+
+        # MosDNS v5
+        git clone -b v5 --depth 1 \
+          https://github.com/sbwml/luci-app-mosdns.git package/mosdns
+
+        # MosDNS GeoData
+        git clone --depth 1 \
+          https://github.com/sbwml/v2ray-geodata.git package/v2ray-geodata
+
+        # vlmcsd KMS 服务端（采用 ImmortalWrt 25.12 原生包）
+        git clone --depth 1 --filter=blob:none --sparse -b openwrt-25.12 \
+          https://github.com/immortalwrt/packages.git /tmp/immortalwrt-packages
+        git -C /tmp/immortalwrt-packages sparse-checkout set net/vlmcsd
+        cp -a /tmp/immortalwrt-packages/net/vlmcsd package/vlmcsd
+
+        # vlmcsd LuCI 管理界面（与核心包配套）
+        git clone --depth 1 --filter=blob:none --sparse -b openwrt-25.12 \
+          https://github.com/immortalwrt/luci.git /tmp/immortalwrt-luci
+        git -C /tmp/immortalwrt-luci sparse-checkout set applications/luci-app-vlmcsd
+        cp -a /tmp/immortalwrt-luci/applications/luci-app-vlmcsd package/luci-app-vlmcsd
+
+        # LuCI 包移入 package/ 后，修正 luci.mk 引用路径
+        sed -i 's|include ../../luci.mk|include $(TOPDIR)/feeds/luci/luci.mk|' \
+          package/luci-app-vlmcsd/Makefile
+
+    - name: Load custom feeds
+      working-directory: openwrt
+      run: |
+        [ -e ../main-repo/$FEEDS_CONF ] && mv ../main-repo/$FEEDS_CONF feeds.conf.default
+        chmod +x ../main-repo/$DIY_P1_SH
+        ../main-repo/$DIY_P1_SH
+        
+    - name: Update feeds
+      working-directory: openwrt
+      run: ./scripts/feeds update -a
+
+    - name: Install feeds
+      working-directory: openwrt
+      run: ./scripts/feeds install -a
+
+    - name: Load custom configuration
+      working-directory: openwrt
+      run: |
+        [ -e ../main-repo/files ] && mv ../main-repo/files files
+        [ -e ../main-repo/$CONFIG_FILE ] && mv ../main-repo/$CONFIG_FILE .config
+        chmod +x ../main-repo/$DIY_P2_SH
+        ../main-repo/$DIY_P2_SH
+
+    - name: SSH connection to Actions
+      uses: P3TERX/ssh2actions@v1.0.0
+      if: (github.event.inputs.ssh == 'true' && github.event.inputs.ssh != 'false') || contains(github.event.action, 'ssh')
+      env:
+        TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+
+    - name: Prepare config
+      run: |
+        cd openwrt
+        echo -e 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y' >> .config
+        
+        # 1. 防 Rust 404
+        if [ -f feeds/packages/lang/rust/Makefile ]; then
+          sed -i '/download-ci-llvm/ s/true/false/g' feeds/packages/lang/rust/Makefile
+        fi
+
+        # 修复 gettext-full host 预处理器 BISON_LOCALEDIR 引号被剥离导致的宏语法错误
+        GETTEXT_MK="package/libs/gettext-full/Makefile"
+        if [ -f "$GETTEXT_MK" ]; then
+          sed -i '/BISON_LOCALEDIR/d' "$GETTEXT_MK"
+          echo 'HOST_CFLAGS += -DBISON_LOCALEDIR=\"/usr/share/locale\"' >> "$GETTEXT_MK"
+          echo 'TARGET_CFLAGS += -DBISON_LOCALEDIR=\"/usr/share/locale\"' >> "$GETTEXT_MK"
+        fi
+        rm -rf build_dir/hostpkg/gettext-*
+        rm -rf build_dir/target-*/gettext-*
+        rm -f staging_dir/host/share/aclocal/bison-i18n.m4
+        
+        # 2. 物理剔除 ksmbd / vlmcsd（只改 config 不够，feeds 仍可能装回来）
+        rm -rf package/kernel/ksmbd
+        rm -rf feeds/packages/net/ksmbd-tools
+        find feeds package -name "luci-app-ksmbd" -type d -exec rm -rf {} +
+        find feeds package -name "autosamba" -type d -exec rm -rf {} +
+        # find feeds package -name "luci-app-vlmcsd" -type d -exec rm -rf {} +
+        # find feeds package -name "vlmcsd" -type d -exec rm -rf {} +
+        # node 可以整包剔除；ruby 不能删：luci-app-openclash 硬依赖 ruby + ruby-yaml
+        rm -rf feeds/packages/lang/node
+
+        make defconfig
+
+        # 3. 与 .diffconfig 对齐：defconfig 后再锁一次，防止默认依赖把大件拉回
+        disable_pkg() {
+          local k="$1"
+          sed -i "s/^CONFIG_${k}=y/# CONFIG_${k} is not set/" .config || true
+          grep -q "^# CONFIG_${k} is not set" .config || echo "# CONFIG_${k} is not set" >> .config
+        }
+        disable_pkg PACKAGE_luci-app-ksmbd
+        disable_pkg PACKAGE_ksmbd-server
+        disable_pkg PACKAGE_autosamba
+        disable_pkg PACKAGE_naiveproxy
+        disable_pkg PACKAGE_luci-app-passwall_INCLUDE_NaiveProxy
+        disable_pkg PACKAGE_luci-app-ssr-plus_INCLUDE_NaiveProxy
+        disable_pkg PACKAGE_shadowsocks-rust
+        disable_pkg PACKAGE_shadowsocks-rust-sslocal
+        disable_pkg PACKAGE_shadowsocks-rust-ssserver
+        disable_pkg PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client
+        disable_pkg PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Server
+        disable_pkg PACKAGE_luci-app-ssr-plus_INCLUDE_Shadowsocks_Rust_Client
+        disable_pkg PACKAGE_luci-app-ssr-plus_INCLUDE_Shadowsocks_Rust_Server
+        disable_pkg PACKAGE_v2ray-core
+        disable_pkg PACKAGE_vim-full
+        disable_pkg PACKAGE_node
+        disable_pkg PACKAGE_node-npm
+        disable_pkg PACKAGE_luci-app-samba4
+        disable_pkg PACKAGE_samba4-libs
+        disable_pkg PACKAGE_samba4-server
+        disable_pkg PACKAGE_wsdd2
+        disable_pkg PACKAGE_luci-app-qbittorrent
+        disable_pkg PACKAGE_luci-app-qbittorrent_static
+        disable_pkg PACKAGE_qBittorrent-static
+        disable_pkg PACKAGE_qBittorrent
+        disable_pkg PACKAGE_boost
+        disable_pkg PACKAGE_geoview
+        disable_pkg PACKAGE_luci-app-passwall_INCLUDE_Geoview
+        disable_pkg PACKAGE_luci-app-passwall_INCLUDE_V2ray_Geoview
+        disable_pkg PACKAGE_luci-app-passwall_INCLUDE_SingBox
+        disable_pkg PACKAGE_sing-box
+        # passwall 新版 LUCI_DEPENDS 硬性要求这些；缺了或与 dnsmasq 并存会在 package/install 报 Error 255
+        enable_pkg() {
+          local k="$1"
+          sed -i "s/^# CONFIG_${k} is not set/CONFIG_${k}=y/" .config || true
+          grep -q "^CONFIG_${k}=y" .config || echo "CONFIG_${k}=y" >> .config
+        }
+        disable_pkg PACKAGE_dnsmasq
+        enable_pkg PACKAGE_dnsmasq-full
+        enable_pkg PACKAGE_dnsmasq_full_ipset
+        enable_pkg PACKAGE_ip-full
+        enable_pkg PACKAGE_coreutils-base64
+        enable_pkg PACKAGE_lyaml
+        enable_pkg PACKAGE_chinadns-ng
+        enable_pkg PACKAGE_kmod-nft-tproxy
+        enable_pkg PACKAGE_kmod-nft-socket
+        enable_pkg PACKAGE_kmod-nft-nat
+        enable_pkg PACKAGE_iptables-mod-tproxy
+        enable_pkg PACKAGE_iptables-zz-legacy
+        enable_pkg PACKAGE_luci-app-openclash
+        enable_pkg PACKAGE_ruby
+        enable_pkg PACKAGE_libruby
+        enable_pkg PACKAGE_ruby-yaml
+        enable_pkg PACKAGE_vlmcsd
+        enable_pkg PACKAGE_luci-app-vlmcsd        
+        # 只关 node 子包，保留 OpenClash 所需的 ruby
+        grep -E '^CONFIG_PACKAGE_node[^=]*=y' .config | sed 's/=y//' | sed 's/^CONFIG_//' | while read -r k; do
+          disable_pkg "$k"
+        done
+        sed -i 's/^CONFIG_NODEJS_22=y/# CONFIG_NODEJS_22 is not set/' .config || true
+        # 不要再 make defconfig：默认 SELECT 会把刚关掉的包拉回来
+
+        # Go 包编译默认 GOPROXY=off，只认 dl/go-mod-cache。
+        # 缓存里 sing/protobuf 残缺时 hysteria、geoview 会报 “no required module provides package”
+        rm -rf dl/go-mod-cache
+        if [ -f feeds/packages/lang/golang/golang-package.mk ]; then
+          sed -i 's|GOPROXY=off|GOPROXY=https://proxy.golang.org,direct|g' feeds/packages/lang/golang/golang-package.mk
+        fi
+
+        # AGH 保留安装，但禁止固件默认开机自启动
+        python3 - <<'PY'
+        from pathlib import Path
+
+        p = Path("include/image.mk")
+        s = p.read_text()
+
+        old = '$(call prepare_rootfs,$(mkfs_cur_target_dir),$(TOPDIR)/files)'
+        new = '$(call prepare_rootfs,$(mkfs_cur_target_dir),$(TOPDIR)/files,adguardhome)'
+
+        if s.count(old) != 1:
+            raise SystemExit("ERROR: prepare_rootfs 调用位置不唯一或不存在，请检查源码")
+
+        p.write_text(s.replace(old, new))
+        print("AGH autostart disabled in firmware build")
+        PY
+
+    - name: Download package
+      working-directory: openwrt
+      id: package
+      run: |
+        export GOPROXY=https://proxy.golang.org,direct
+        export GOSUMDB=sum.golang.org
+        make download -j$(nproc)
+        # 只删下载失败的残片，保留 .hash/.sha256 等本来就很小的校验文件
+        find dl -type f -size -1024c ! -name '*.hash' ! -name '*.sha256*' ! -name '*.md5' -ls -delete || true
+
+    - name: Compile the firmware
+      working-directory: openwrt
+      id: compile
+      run: |
+        echo -e "$(nproc) thread compile"
+        export GOPROXY=https://proxy.golang.org,direct
+        export GOSUMDB=sum.golang.org
+        # 禁止失败后改成 -j1 编整个 world：单线程会把剩下几小时烧光，然后被 GitHub 6h 超时掐掉
+        # 并行失败时用同样线程数再跑一次并打开日志，便于直接看到真正的编译错误
+        make -j$(nproc) || make -j$(nproc) V=s
+        echo "status=success" >> $GITHUB_OUTPUT
+        grep '^CONFIG_TARGET.*DEVICE.*=y' .config | sed -r 's/.*DEVICE_(.*)=y/\1/' > DEVICE_NAME
+        [ -s DEVICE_NAME ] && echo "DEVICE_NAME=_$(cat DEVICE_NAME)" >> $GITHUB_ENV
+        echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> $GITHUB_ENV
+
+    - name: Check space usage (Post-compile)
+      if: (!cancelled())
+      run: df -hT
+
+    - name: Upload bin directory
+      uses: actions/upload-artifact@v6
+      if: steps.compile.outputs.status == 'success' && env.UPLOAD_BIN_DIR == 'true'
+      with:
+        name: OpenWrt_bin${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
+        path: openwrt/bin
+
+    - name: Run rename.sh
+      working-directory: openwrt
+      if: steps.compile.outputs.status == 'success' && !cancelled()
+      run: |
+        bash ../main-repo/rename.sh
+
+    - name: Organize files
+      working-directory: openwrt
+      id: organize
+      if: steps.compile.outputs.status == 'success' && env.UPLOAD_FIRMWARE == 'true' && !cancelled()
+      run: |
+        cd bin/targets/*/*
+        rm -rf packages
+        echo "FIRMWARE=$PWD" >> $GITHUB_ENV
+        echo "status=success" >> $GITHUB_OUTPUT
+
+    - name: Upload firmware directory
+      uses: actions/upload-artifact@v6
+      if: steps.organize.outputs.status == 'success' && !cancelled()
+      with:
+        name: OpenWrt_firmware${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
+        path: ${{ env.FIRMWARE }}
+
+    - name: Generate release tag
+      working-directory: openwrt
+      id: tag
+      if: steps.compile.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true' && !cancelled()
+      run: |
+        touch release.txt
+        [ -f wget/op_version1 ] && echo "release_tag=$(cat wget/op_version1)" >> $GITHUB_OUTPUT || echo "release_tag=OpenWrt_${{ env.FILE_DATE }}" >> $GITHUB_OUTPUT
+        git log --pretty=format:"%s(#By %an)" --graph --since=3.hour >> release.txt
+        
+        git -C feeds/packages log --pretty=format:"%s(#By %an)" --graph --since=3.hour >> release.txt || true
+        git -C feeds/luci log --pretty=format:"%s(#By %an)" --graph --since=3.hour >> release.txt || true
+        git -C feeds/routing log --pretty=format:"%s(#By %an)" --graph --since=3.hour >> release.txt || true
+        git -C feeds/telephony log --pretty=format:"%s(#By %an)" --graph --since=3.hour >> release.txt || true
+        git -C feeds/helloworld log --pretty=format:"%s(#By %an)" --graph --since=4.hour >> release.txt || true
+        git -C feeds/passwall log --pretty=format:"%s(#By %an)" --graph --since=8.hour >> release.txt || true
+        git -C package/luci-app-openclash log --pretty=format:"%s(#By %an)" --graph --since=8.hour >> release.txt || true
+        
+        test ! -s release.txt && echo -e "\n* The source code is not updated." >> release.txt
+        sed -i '1i ## Firmware Update Log' release.txt
+        echo "status=success" >> $GITHUB_OUTPUT
+
+    - name: Upload firmware to release
+      uses: softprops/action-gh-release@v3
+      if: steps.tag.outputs.status == 'success' && !cancelled()
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        tag_name: ${{ steps.tag.outputs.release_tag }}
+        body_path: openwrt/release.txt
+        files: ${{ env.FIRMWARE }}/*
+
+    # cachewrtbuild 的 post 会在本步之后再写入一条新缓存，所以这里必须删光旧的，结束后才只剩 1 份。
+    # dl 的 key 用开头记下的 DL_CACHE_KEY（不能在这里再 hashFiles，.diffconfig 已被 mv 走）。
+    - name: Prune old Actions caches
+      if: always()
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        REPO="${{ github.repository }}"
+        DATA=$(gh cache list -R "$REPO" --limit 100 --json id,key,createdAt)
+        echo "$DATA" | jq -r '.[] | "\(.createdAt) \(.id) \(.key)"'
+
+        delete_ids=$(echo "$DATA" | jq -r --arg dl "${DL_CACHE_KEY:-}" '
+          ( [.[] | select(.key | startswith("cache-openwrt"))] | map(.id) )
+          +
+          ( [.[] | select((.key | startswith("openwrt-dl-")) and .key != $dl)] | map(.id) )
+          +
+          ( [.[] | select(.key | startswith("HEAD-"))] | sort_by(.createdAt) | reverse | .[2:] | map(.id) )
+          | .[]
+        ')
+        for id in $delete_ids; do
+          echo "Deleting cache id=$id"
+          gh cache delete "$id" -R "$REPO" || true
+        done
+
+    - name: Delete workflow runs
+      uses: Mattraks/delete-workflow-runs@main
+      with:
+        retain_days: 1
+        keep_minimum_runs: 5
+
+    - name: Remove old Releases
+      if: env.UPLOAD_RELEASE == 'true' && !cancelled()
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        REPO="${{ github.repository }}"
+        KEEP=10
+        i=0
+        while IFS= read -r tag; do
+          if [ "$i" -ge "$KEEP" ]; then
+            echo "Deleting release (and tag): $tag"
+            gh release delete "$tag" --yes --cleanup-tag -R "$REPO" || true
+          fi
+          i=$((i + 1))
+        done < <(gh api "repos/${REPO}/releases" --paginate --jq '.[] | .tag_name')
