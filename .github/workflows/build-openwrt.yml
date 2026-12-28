@@ -99,7 +99,7 @@ jobs:
         # OpenClash
         git clone -b master --depth 1 https://github.com/vernesong/OpenClash.git package/luci-app-openclash
 
-        # 预置 OpenClash Meta (Mihomo) x86-64 内核，使用同一 core 分支提交的校验文件
+        # 预置 OpenClash Meta (Mihomo) ARM64 内核；GitHub runner 是 AMD64，不能直接执行 ARM64 核心
         set -euo pipefail
         CORE_COMMIT=$(git ls-remote https://github.com/vernesong/OpenClash.git refs/heads/core | awk 'NR==1 {print $1}')
         test -n "$CORE_COMMIT"
@@ -117,7 +117,8 @@ jobs:
         grep -Fxq "clash" "$CORE_TMP/archive.list"
         tar -xzf "$CORE_ARCHIVE" -C "$CORE_TMP" clash
         test -s "$CORE_TMP/clash"
-        "$CORE_TMP/clash" -v
+        readelf -h "$CORE_TMP/clash" | grep -q "Machine:.*AArch64"
+        echo "Verified bundled OpenClash Mihomo core architecture: ARM64"
         install -D -m 4755 "$CORE_TMP/clash" package/luci-app-openclash/luci-app-openclash/root/etc/openclash/core/clash_meta
         echo "Bundled OpenClash Mihomo core from core commit: $CORE_COMMIT"
 
