@@ -47,7 +47,6 @@ squashfs_file=$(find . -maxdepth 1 -type f -name '*orangepi-zero3*squashfs*sdcar
 ext4_file=$(find . -maxdepth 1 -type f -name '*orangepi-zero3*ext4*sdcard*.img.gz' -print -quit)
 
 found_image=false
-: > openwrt_zero3.md5
 
 if [ -n "$squashfs_file" ]; then
     squashfs_name="${base_name}-squashfs.img.gz"
@@ -77,6 +76,5 @@ cd - >/dev/null
 echo "$pure_version" > wget/op_version1
 
 # 记录目标目录中的最终文件名
-ls -1 "$TARGET_DIR" > wget/open_dev_md5
 
 exit 0
