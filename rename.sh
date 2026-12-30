@@ -51,7 +51,6 @@ found_image=false
 if [ -n "$squashfs_file" ]; then
     squashfs_name="${base_name}-squashfs.img.gz"
     mv -f "$squashfs_file" "$squashfs_name"
-    md5sum "$squashfs_name" >> openwrt_zero3.md5
     echo "Renamed SquashFS image: $squashfs_name"
     found_image=true
 fi
@@ -59,7 +58,6 @@ fi
 if [ -n "$ext4_file" ]; then
     ext4_name="${base_name}-ext4.img.gz"
     mv -f "$ext4_file" "$ext4_name"
-    md5sum "$ext4_name" >> openwrt_zero3.md5
     echo "Renamed EXT4 image: $ext4_name"
     found_image=true
 fi
